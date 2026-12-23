@@ -146,6 +146,26 @@ def srt_to_text(srt_text: str) -> str:
 # --------------------------------------------------------------------------- #
 # yt-dlp helpers
 # --------------------------------------------------------------------------- #
+class _YtDlpLogger:
+    """Send yt-dlp's warnings and errors to our log.
+
+    "quiet"/"no_warnings" would drop them, and with them YouTube's own reason for
+    withholding a video (bot check, HTTP 429), leaving only "availability=unknown".
+    """
+
+    def debug(self, msg: str) -> None:
+        pass
+
+    def info(self, msg: str) -> None:
+        pass
+
+    def warning(self, msg: str) -> None:
+        log(f"yt-dlp WARNING: {msg}")
+
+    def error(self, msg: str) -> None:
+        log(f"yt-dlp {msg}")
+
+
 def _cookie_opts(cookies_from_browser: str | None) -> dict:
     """Build yt-dlp cookie options from a '--cookies-from-browser' style string.
 
@@ -235,7 +255,7 @@ def probe(
     """Extract video metadata without downloading anything."""
     import yt_dlp
 
-    opts = {"skip_download": True, "quiet": True, "no_warnings": True}
+    opts = {"skip_download": True, "quiet": True, "logger": _YtDlpLogger()}
     if allow_no_formats:
         opts["ignore_no_formats_error"] = True
     opts.update(_cookie_opts(cookies_from_browser))
@@ -316,7 +336,7 @@ def fetch_subtitles(
         "subtitlesformat": "srt/vtt/best",
         "outtmpl": str(workdir / "%(id)s.%(ext)s"),
         "quiet": True,
-        "no_warnings": True,
+        "logger": _YtDlpLogger(),
         "ignoreerrors": True,
         "retries": 5,
         "sleep_interval_subtitles": 1,
@@ -352,7 +372,7 @@ def transcribe_with_whisper(
         "format": "bestaudio/best",
         "outtmpl": str(workdir / "%(id)s.%(ext)s"),
         "quiet": True,
-        "no_warnings": True,
+        "logger": _YtDlpLogger(),
     }
     ydl_opts.update(_cookie_opts(cookies_from_browser))
     log("no subtitles found — downloading audio for Whisper transcription")
