@@ -58,7 +58,11 @@ uv run sum-yt --probe-language URL
 
 `metadata.json` 的 `language` 是影片宣告語言（例如 `en-US`），`subtitleLanguage` 是實際下載的字幕軌（例如 `en-orig`）。未知欄位省略。Whisper 轉錄與沒有字幕軌紀錄的舊快取，不會依目前的選軌結果補填 `subtitleLanguage`。
 
-一般摘要和 `--transcript-only` 都會在沿用快取或寫入新內容前檢查語言。字幕軌與影片的主要語言代碼不同，或至少 80 個字母中有 80% 以上屬於明顯不相容的書寫系統時，程式會保留原檔、在 stderr 輸出 `TRANSCRIPT_LANGUAGE_MISMATCH`，並以狀態碼 1 結束。可用 `--force` 重新取得字幕，新內容同樣要通過檢查。文字檢查無法區分使用相同文字的語言，也不會單憑短句、未知語言或少量外語判定錯語。
+一般摘要和 `--transcript-only` 都會在沿用快取或寫入新內容前檢查語言。選軌優先比對主要語言代碼，再接受 `zh` 與 `yue`、`iw` 與 `he`、`nb` 與 `no` 這些相容組合。程式也會檢查至少有 80 個字母的逐字稿。如果不相容的單一書寫系統占 80% 以上，就視為錯語。為避免誤擋夾帶大量英文術語的教學影片，拉丁字母的門檻提高到 95%。單憑文字無法區分使用相同書寫系統的語言。
+
+字幕軌或文字明顯不符時，程式會保留原檔、在 stderr 輸出 `TRANSCRIPT_LANGUAGE_MISMATCH`，並以狀態碼 1 結束。可用 `--force` 重新取得字幕，新內容同樣要通過檢查。
+
+若新逐字稿與舊稿不同或無法核對，程式會保留舊 `summary.md`，並在 `metadata.json` 標記 `summaryStale: true`。只更新逐字稿或摘要失敗時，標記會保留。下次一般執行會驗證快取，再用新稿重做摘要，成功後才清除標記。若逐字稿相同，原本有效的摘要仍然可用。
 
 `--probe-language` 一次接受一個 URL，可搭配 `--cookies-from-browser`。查詢成功時 stdout 只有一行，例如 `TRANSCRIPT_LANGUAGE_JSON={"id":"og8Y2wjBgyE","language":"en-US"}`。取得有效 ID 但無法確認宣告語言時，`language` 為 `null`。查詢失敗或 ID 無效時，程式以狀態碼 1 結束，不輸出成功資料。
 

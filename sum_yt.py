@@ -203,8 +203,13 @@ def _primary(language: str | None) -> str:
     return code
 
 
+def _compatible_code(language: str | None) -> str:
+    base = _primary(language)
+    return {"yue": "zh", "iw": "he", "nb": "no"}.get(base, base)
+
+
 def _check_track(language: str | None, track: str | None) -> None:
-    base, actual = _primary(language), _primary(track)
+    base, actual = _compatible_code(language), _compatible_code(track)
     if base and actual and base != actual:
         raise RuntimeError(f"TRANSCRIPT_LANGUAGE_MISMATCH: video={language} track={track}")
 
@@ -242,9 +247,10 @@ def _choose_auto_lang(auto: dict, info: dict) -> str | None:
     # original speech, the rest transcribe the dubs.
     origs = [k for k in keys if k.lower().endswith("-orig")]  # genuine ASR track
     if base:
-        for k in origs + keys:
-            if _primary(k) == base:
-                return k
+        for code in (_primary, _compatible_code):
+            for k in origs + keys:
+                if code(k) == code(base):
+                    return k
     if origs:
         return _choose_lang({k: auto[k] for k in origs})
     return _choose_lang(auto)
@@ -313,17 +319,18 @@ def probe_access(url: str, cookies_from_browser: str | None) -> tuple[dict, str 
 def _select_track(info: dict) -> tuple[str | None, bool]:
     """Return the requested track and whether it is automatic."""
     manual = {k: v for k, v in (info.get("subtitles") or {}).items() if k != "live_chat"}
-    auto = info.get("automatic_captions") or {}
+    auto = _choose_auto_lang(info.get("automatic_captions") or {}, info)
     base = _primary(info.get("language"))
     if base:
-        for lang in manual:
-            if _primary(lang) == base:
-                return lang, False
-        if lang := _choose_auto_lang(auto, info):
-            return lang, True
+        for code in (_primary, _compatible_code):
+            for lang in manual:
+                if code(lang) == code(base):
+                    return lang, False
+            if auto and code(auto) == code(base):
+                return auto, True
     if manual:
         return _choose_lang(manual), False
-    return _choose_auto_lang(auto, info), True
+    return auto, True
 
 
 def fetch_subtitles(
@@ -564,9 +571,11 @@ def _metadata(info: dict, url: str, track: str | None = None) -> dict[str, str]:
 
 
 def _write_metadata(
-    out_dir: Path, info: dict, url: str, track: str | None = None
-) -> dict[str, str]:
-    metadata = _metadata(info, url, track)
+    out_dir: Path, info: dict, url: str, track: str | None = None, *, summary_stale: bool = False
+) -> dict[str, str | bool]:
+    metadata: dict[str, str | bool] = {**_metadata(info, url, track)}
+    if summary_stale:
+        metadata["summaryStale"] = True
     out_dir.mkdir(parents=True, exist_ok=True)
     target = out_dir / "metadata.json"
     temporary = target.with_suffix(".json.tmp")
@@ -630,7 +639,7 @@ _SCRIPT_LANGUAGES = {
     "BENGALI": ["bn"],
     "DEVANAGARI": ["hi", "mr", "ne"],
     "CYRILLIC": ["ru", "uk", "bg"],
-    "CJK": ["zh", "yue", "ja", "ko"],
+    "CJK": ["zh", "ja", "ko"],
     "HANGUL": ["ko"],
     "THAI": ["th"],
     "HEBREW": ["he"],
@@ -642,7 +651,7 @@ _SCRIPT_LANGUAGES = {
 
 def _check_language(text: str, language: str | None) -> None:
     """Reject strong script conflicts, allowing short and mixed transcripts."""
-    base = _primary(language)
+    base = _compatible_code(language)
     if not any(base in codes for codes in _SCRIPT_LANGUAGES.values()):
         return
     scripts = Counter(
@@ -652,12 +661,24 @@ def _check_language(text: str, language: str | None) -> None:
     if total < 80:
         return
     script, count = scripts.most_common(1)[0]
+    # Technical lessons in other languages can contain many English terms.
+    threshold = 0.95 if script == "LATIN" else 0.8
     if (
-        count >= 0.8 * total
+        count >= threshold * total
         and script in _SCRIPT_LANGUAGES
         and base not in _SCRIPT_LANGUAGES[script]
     ):
         raise RuntimeError(f"TRANSCRIPT_LANGUAGE_MISMATCH: video={language} script={script}")
+
+
+def _write_summary(
+    path: Path, transcript: str, info: dict, url: str, cfg: argparse.Namespace
+) -> None:
+    summary = summarize_with_claude(
+        transcript, info.get("title", "(unknown)"), cfg.claude_model, cfg.max_chars
+    )
+    _write_text_atomic(path, _metadata_header(info, url) + summary + "\n")
+    log(f"summary written to {path}")
 
 
 def process_video(url: str, cfg: argparse.Namespace) -> dict:
@@ -675,7 +696,9 @@ def process_video(url: str, cfg: argparse.Namespace) -> dict:
         out_dir = _find_cached_video(videos_dir, str(info.get("id") or ""))
     out_dir = out_dir or (videos_dir / date_dir / slug)
     summary_path = out_dir / "summary.md"
+    transcript_path = out_dir / "transcript.txt"
     cached = _read_metadata(out_dir / "metadata.json")
+    summary_stale = cached.get("summaryStale") is True
     if cached.get("id") and cached["id"] != info.get("id"):
         raise RuntimeError("cache directory belongs to another video")
     if not info.get("language") and cached.get("id") and cached.get("language"):
@@ -683,23 +706,36 @@ def process_video(url: str, cfg: argparse.Namespace) -> dict:
     language = info.get("language")
 
     if not cfg.force and (
-        _has_complete_transcript(out_dir) if transcript_only else summary_path.exists()
+        _has_complete_transcript(out_dir)
+        if transcript_only or summary_stale
+        else summary_path.exists()
     ):
         track = cached.get("subtitleLanguage")
         _check_track(language, track)
-        for name in ("transcript.txt", "subtitle.srt"):
-            path = out_dir / name
-            if path.is_file():
-                text = path.read_text(encoding="utf-8")
-                _check_language(srt_to_text(text) if path.suffix == ".srt" else text, language)
-        metadata = _write_metadata(out_dir, info, url, track)
+        transcript = (
+            transcript_path.read_text(encoding="utf-8").rstrip()
+            if transcript_path.is_file()
+            else ""
+        )
+        _check_language(transcript, language)
+        subtitle_path = out_dir / "subtitle.srt"
+        if subtitle_path.is_file():
+            _check_language(srt_to_text(subtitle_path.read_text(encoding="utf-8")), language)
+        status = "skip"
         if transcript_only:
             log(f"SKIP (transcript cache complete): {out_dir}")
+        elif summary_stale:
+            if not transcript:
+                raise RuntimeError("empty transcript")
+            _write_summary(summary_path, transcript, info, url, cfg)
+            summary_stale = False
+            status = "ok"
         else:
             log(f"SKIP (already done): {summary_path}  — use --force to overwrite")
+        metadata = _write_metadata(out_dir, info, url, track, summary_stale=summary_stale)
         return {
             "url": url,
-            "status": "skip",
+            "status": status,
             "slug": out_dir.name,
             "dir": str(out_dir),
             "metadata": metadata,
@@ -729,24 +765,25 @@ def process_video(url: str, cfg: argparse.Namespace) -> dict:
         return {"url": url, "status": "fail", "slug": slug, "error": "empty transcript"}
 
     _check_language(transcript, language)
+    summary_stale = summary_path.exists() and (
+        summary_stale
+        or not transcript_path.is_file()
+        or transcript_path.read_text(encoding="utf-8").rstrip() != transcript
+    )
+    if summary_stale and cached.get("summaryStale") is not True:
+        # Invalidate before replacing the source, retaining the old track until both writes succeed.
+        _write_metadata(out_dir, info, url, cached.get("subtitleLanguage"), summary_stale=True)
     _write_text_atomic(out_dir / "subtitle.srt", srt.rstrip() + "\n")
-    _write_text_atomic(out_dir / "transcript.txt", transcript + "\n")
+    _write_text_atomic(transcript_path, transcript + "\n")
     log(f"subtitle + transcript written to {out_dir}")
 
-    metadata = _write_metadata(out_dir, info, url, track)
+    metadata = _write_metadata(out_dir, info, url, track, summary_stale=summary_stale)
     if transcript_only:
         log(f"transcript-only complete: {out_dir}")
-        return {
-            "url": url,
-            "status": "ok",
-            "slug": out_dir.name,
-            "dir": str(out_dir),
-            "metadata": metadata,
-        }
-
-    summary = summarize_with_claude(transcript, title, cfg.claude_model, cfg.max_chars)
-    _write_text_atomic(summary_path, _metadata_header(info, url) + summary + "\n")
-    log(f"summary written to {summary_path}")
+    else:
+        _write_summary(summary_path, transcript, info, url, cfg)
+        if summary_stale:
+            metadata = _write_metadata(out_dir, info, url, track)
     return {
         "url": url,
         "status": "ok",

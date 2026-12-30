@@ -19,6 +19,7 @@ class LanguageTests(unittest.TestCase):
     def test_only_confident_script_conflicts_fail(self):
         for language, text in [
             ("en", "這是一個簡單的字幕測試" * 10),
+            ("zh", "字" * 5 + "hello" * 19),
             ("fr", "Пример текста " * 10),
             ("zh-Hant", "some English words " * 10),
         ]:
@@ -26,6 +27,8 @@ class LanguageTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "TRANSCRIPT_LANGUAGE_MISMATCH"):
                     sum_yt._check_language(text, language)
         for language, text in [
+            ("zh-Hant", "字" * 20 + "hello" * 16),
+            ("ja", "語" * 6 + "a" * 94),
             ("ar", ARABIC), ("en", ARABIC[:50]), ("en", ARABIC + "hello" * 100),
             ("ja", "漢字" * 100), ("ko", "漢字" * 100), ("und", ARABIC), (None, ARABIC),
         ]:
@@ -149,6 +152,44 @@ class LanguageTests(unittest.TestCase):
         self.start_mock("sum_yt.fetch_subtitles", return_value=ARABIC)
         self.assertEqual(self.cli("--force"), 1)
         self.assertIn("TRANSCRIPT_LANGUAGE_MISMATCH", self.stderr.getvalue())
+        self.summarize.assert_not_called()
+
+    def test_replacing_transcript_cannot_make_an_old_summary_current(self):
+        self.out.mkdir(parents=True)
+        summary = self.out / "summary.md"
+        transcript = self.out / "transcript.txt"
+        fetch = self.start_mock("sum_yt.fetch_subtitles", return_value="corrected text")
+        for mode in ["transcript-only", "model failure"]:
+            with self.subTest(mode=mode):
+                summary.write_text(SUMMARY, encoding="utf-8")
+                transcript.write_text(ARABIC, encoding="utf-8")
+                if mode == "model failure":
+                    self.summarize.side_effect = RuntimeError("model failed")
+                    self.assertEqual(self.cli("--force"), 1)
+                    self.summarize.side_effect = None
+                else:
+                    self.assertEqual(self.cli("--force", "--transcript-only"), 0)
+                self.assertEqual(transcript.read_text(encoding="utf-8"), "corrected text\n")
+                self.assertEqual(summary.read_text(encoding="utf-8"), SUMMARY)
+                self.assertEqual(self.cli("--transcript-only"), 0)
+                self.summarize.reset_mock()
+                fetch.reset_mock()
+                self.assertEqual(self.cli(), 0)
+                self.summarize.assert_called_once()
+                self.assertIn("摘要", summary.read_text(encoding="utf-8"))
+                self.assertEqual(self.cli(), 0)
+                self.summarize.assert_called_once()
+                fetch.assert_not_called()
+
+    def test_refreshing_unchanged_text_keeps_existing_summary_reusable(self):
+        self.out.mkdir(parents=True)
+        summary = self.out / "summary.md"
+        summary.write_text(SUMMARY, encoding="utf-8")
+        (self.out / "transcript.txt").write_text("same text\n", encoding="utf-8")
+        self.start_mock("sum_yt.fetch_subtitles", return_value="same text")
+        self.assertEqual(self.cli("--force", "--transcript-only"), 0)
+        self.assertEqual(self.cli(), 0)
+        self.assertEqual(summary.read_text(encoding="utf-8"), SUMMARY)
         self.summarize.assert_not_called()
 
     def test_whisper_and_legacy_cache_do_not_invent_a_downloaded_track(self):
