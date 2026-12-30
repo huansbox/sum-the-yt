@@ -75,6 +75,27 @@ class LanguageTests(unittest.TestCase):
         self.download.assert_not_called()
         self.summarize.assert_not_called()
 
+    def test_mixed_japanese_script_conflicts_with_english_but_not_japanese(self):
+        text = "今日は日本語の字幕を使ってプログラミングを学びます。" * 8
+        self.out.mkdir(parents=True)
+        (self.out / "summary.md").write_text(SUMMARY, encoding="utf-8")
+        (self.out / "transcript.txt").write_text(text, encoding="utf-8")
+        (self.out / "subtitle.srt").write_text(text, encoding="utf-8")
+        self.assertEqual(self.cli("--transcript-only"), 1)
+        self.assertIn("TRANSCRIPT_LANGUAGE_MISMATCH", self.stderr.getvalue())
+        self.access.return_value[0]["language"] = "ja-JP"
+        self.assertEqual(self.cli("--transcript-only"), 0)
+        self.download.assert_not_called()
+        self.summarize.assert_not_called()
+
+    def test_explicit_latin_script_on_video_or_track_allows_romanization(self):
+        self.start_mock("sum_yt.fetch_subtitles", return_value="Kyou wa nihongo no jimaku " * 10)
+        for language, track in [("ja", "ja-Latn-orig"), ("ja-Latn", "ja-orig")]:
+            with self.subTest(language=language, track=track):
+                self.access.return_value[0].update(language=language, automatic_captions={track: []})
+                self.assertEqual(self.cli("--force", "--transcript-only"), 0)
+                self.assertEqual(self.cli("--transcript-only"), 0)
+
     def test_explicit_wrong_track_blocks_both_skip_paths_even_for_short_text(self):
         self.out.mkdir(parents=True)
         metadata = self.out / "metadata.json"

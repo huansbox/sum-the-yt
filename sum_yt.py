@@ -644,12 +644,11 @@ _SCRIPT_LANGUAGES = {
     "THAI": ["th"],
     "HEBREW": ["he"],
     "GREEK": ["el"],
-    "HIRAGANA": ["ja"],
-    "KATAKANA": ["ja"],
+    "KANA": ["ja"],
 }
 
 
-def _check_language(text: str, language: str | None) -> None:
+def _check_language(text: str, language: str | None, track: str | None = None) -> None:
     """Reject strong script conflicts, allowing short and mixed transcripts."""
     base = _compatible_code(language)
     if not any(base in codes for codes in _SCRIPT_LANGUAGES.values()):
@@ -660,7 +659,16 @@ def _check_language(text: str, language: str | None) -> None:
     total = scripts.total()
     if total < 80:
         return
+    # Japanese mixes kana and Han. Count Han against a language only when
+    # that language does not itself use those characters.
+    kana = scripts.pop("HIRAGANA", 0) + scripts.pop("KATAKANA", 0)
+    scripts["KANA" if base in _SCRIPT_LANGUAGES["CJK"] else "CJK"] += kana
     script, count = scripts.most_common(1)[0]
+    if script == "LATIN" and any(
+        isinstance(tag, str) and re.search(r"[-_]latn(?:[-_]|$)", tag, re.I)
+        for tag in (language, track)
+    ):
+        return
     # Technical lessons in other languages can contain many English terms.
     threshold = 0.95 if script == "LATIN" else 0.8
     if (
@@ -717,10 +725,10 @@ def process_video(url: str, cfg: argparse.Namespace) -> dict:
             if transcript_path.is_file()
             else ""
         )
-        _check_language(transcript, language)
+        _check_language(transcript, language, track)
         subtitle_path = out_dir / "subtitle.srt"
         if subtitle_path.is_file():
-            _check_language(srt_to_text(subtitle_path.read_text(encoding="utf-8")), language)
+            _check_language(srt_to_text(subtitle_path.read_text(encoding="utf-8")), language, track)
         status = "skip"
         if transcript_only:
             log(f"SKIP (transcript cache complete): {out_dir}")
@@ -764,7 +772,7 @@ def process_video(url: str, cfg: argparse.Namespace) -> dict:
     if not transcript.strip():
         return {"url": url, "status": "fail", "slug": slug, "error": "empty transcript"}
 
-    _check_language(transcript, language)
+    _check_language(transcript, language, track)
     summary_stale = summary_path.exists() and (
         summary_stale
         or not transcript_path.is_file()
