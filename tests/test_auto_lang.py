@@ -4,6 +4,18 @@ import sum_yt
 
 
 class ChooseAutoLangTest(unittest.TestCase):
+    def test_spoken_language_wins_over_unrelated_manual_or_dub_tracks(self):
+        info = {
+            "language": "en-US",
+            "subtitles": {"zh-Hant": [], "live_chat": []},
+            "automatic_captions": {"ar-orig": [], "en": []},
+        }
+        self.assertEqual(sum_yt._select_track(info), ("en", True))
+        info["automatic_captions"]["en-orig"] = []
+        self.assertEqual(sum_yt._select_track(info), ("en-orig", True))
+        info["subtitles"]["en-GB"] = []
+        self.assertEqual(sum_yt._select_track(info), ("en-GB", False))
+
     def test_dubbed_video_uses_declared_language_orig_track(self):
         auto = {k: [] for k in ["ar-orig", "bn-orig", "en-orig", "fr-orig", "ar", "en", "zh-Hant"]}
         self.assertEqual(sum_yt._choose_auto_lang(auto, {"language": "en-US"}), "en-orig")
